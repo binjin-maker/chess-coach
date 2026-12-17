@@ -125,7 +125,7 @@ type Saved struct {
 }
 
 func DefaultSaved() Saved {
-	return Saved{Settings: ui.AppSettings{Strength: 1, Threads: 1, ShowEval: true, Hints: true, GradeOpp: true, OnTop: true}}
+	return Saved{Settings: ui.AppSettings{Strength: 1, Threads: 1, ShowEval: true, Hints: true, GradeOpp: true, OnTop: true, Coach: true}}
 }
 
 func LoadSaved(path string) Saved {

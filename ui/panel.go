@@ -13,7 +13,7 @@ import (
 
 const (
 	W = 360.0
-	H = 664.0
+	H = 680.0
 )
 
 var (
@@ -61,6 +61,7 @@ type AppSettings struct {
 	Hints    bool `json:"hints"`
 	GradeOpp bool `json:"gradeOpp"`
 	OnTop    bool `json:"onTop"`
+	Coach    bool `json:"coach"`
 }
 
 type State struct {
@@ -386,10 +387,30 @@ func (r *renderer) main(footTop float64) {
 	if info != "" {
 		c.Text(x0+12+tw+8, y+35, c.Ellipsize("· "+info, FRegular, 11.5, cw-tw-24), FRegular, 11.5, cText3, AlignLeft)
 	}
+	if st.Set.Coach {
+		y = 112
+		r.catStrip(x0, y, cw, 88)
+		y += 94
+		r.moveCard(x0, y, cw, 72, v.LastUser, true, true)
+		y += 78
+		r.moveCard(x0, y, cw, 58, v.LastOpp, false, true)
+		y += 64
+		if v.Opening != "" {
+			c.BookIcon(x0+9, y+9, 13, cBook, cBG)
+			c.Text(x0+22, y+3, c.Ellipsize(v.Opening, FMedium, 12, cw-24), FMedium, 12, cBook, AlignLeft)
+		}
+		y += 24
+		half := (cw - 8) / 2
+		r.accCard(x0, y, half, 56, "YOU", v.AccUser, v.NUser, v.CountUser)
+		r.accCard(x0+half+8, y, half, 56, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp)
+		y += 64
+		r.moveList(x0, y, cw, footTop-y-10)
+		return
+	}
 	y = 116
-	r.moveCard(x0, y, cw, 96, v.LastUser, true)
+	r.moveCard(x0, y, cw, 96, v.LastUser, true, false)
 	y += 104
-	r.moveCard(x0, y, cw, 70, v.LastOpp, false)
+	r.moveCard(x0, y, cw, 70, v.LastOpp, false, false)
 	y += 78
 	ins := v.Insight
 	insCol, insBg := cInsTxt, cInsight
@@ -462,7 +483,7 @@ func (r *renderer) main(footTop float64) {
 	r.moveList(x0, y, cw, footTop-y-10)
 }
 
-func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user bool) {
+func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user, compact bool) {
 	c, st := r.c, r.st
 	c.RoundRect(x, y, w, h, 12, cCardBd)
 	c.RoundRect(x+1, y+1, w-2, h-2, 11, cCard)
@@ -471,8 +492,11 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user bool) {
 	if !big {
 		rad = 15
 	}
+	if compact {
+		rad -= 3
+	}
 	bx, by := x+14+rad, y+h/2
-	if big {
+	if big && !compact {
 		by = y + 34
 	}
 	label := "YOUR MOVE"
@@ -480,14 +504,18 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user bool) {
 		label = "OPPONENT"
 	}
 	tx := bx + rad + 12
-	c.Text(tx, y+10, label, FSemi, 9.5, cText3, AlignLeft)
+	ly := y + 10
+	if compact {
+		ly = y + 8
+	}
+	c.Text(tx, ly, label, FSemi, 9.5, cText3, AlignLeft)
 	if mv == nil {
 		c.Badge(bx, by, rad, coach.CNone)
 		msg := "Your first move will be graded here."
 		if !user {
 			msg = "Their moves show up here."
 		}
-		c.Text(tx, y+26, c.Ellipsize(msg, FMedium, 13, w-(tx-x)-10), FMedium, 13, cText2, AlignLeft)
+		c.Text(tx, ly+16, c.Ellipsize(msg, FMedium, 13, w-(tx-x)-10), FMedium, 13, cText2, AlignLeft)
 		return
 	}
 	cls := mv.Class
@@ -506,7 +534,10 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user bool) {
 	if !big {
 		fs = 14
 	}
-	ty := y + 24
+	if compact {
+		fs -= 1
+	}
+	ty := ly + 14
 	nw := c.Text(tx, ty, num, FMedium, fs, cText3, AlignLeft)
 	sw := c.Text(tx+nw+4, ty, mv.SAN, FSemi, fs, cText, AlignLeft)
 	ctext := "Analyzing…"
@@ -529,7 +560,7 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user bool) {
 		text = "Opponent grading is off."
 	}
 	maxLines := 2
-	if !big {
+	if !big || compact {
 		maxLines = 1
 	}
 	fsz := 12.5
@@ -539,6 +570,51 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user bool) {
 	lines := c.Wrap(text, FRegular, fsz, w-(tx-x)-12, maxLines)
 	for i, l := range lines {
 		c.Text(tx, ty+fs+6+float64(i)*(fsz+4), l, FRegular, fsz, cText2, AlignLeft)
+	}
+}
+
+func (r *renderer) catStrip(x, y, w, h float64) {
+	c, st := r.c, r.st
+	v := st.V
+	hintOK := v.Insight != "" && v.BestSAN != ""
+	revealed := hintOK && st.RevealFEN != "" && st.RevealFEN == v.FEN
+	cs := CatLine(v, hintOK, revealed)
+	cy := y + h/2
+	c.Cat(x+35, cy, 35, cs.Expr)
+	bx, bw := x+80, w-80
+	border, fill := rgb(0x313846), rgb(0x20242C)
+	if cs.Hint {
+		border, fill = rgb(0x3D5277), rgb(0x1C2638)
+		if revealed {
+			border, fill = rgb(0x6B5530), rgb(0x2C2418)
+		}
+	}
+	c.RoundRect(bx, y, bw, h, 12, border)
+	c.Poly([][2]float64{{bx + 1, cy - 8}, {bx - 7, cy - 1}, {bx + 1, cy + 6}}, border)
+	c.RoundRect(bx+1, y+1, bw-2, h-2, 11, fill)
+	c.Poly([][2]float64{{bx + 2.5, cy - 6.5}, {bx - 4.5, cy - 1}, {bx + 2.5, cy + 4.5}}, fill)
+	c.Text(bx+12, y+9, "Gambit", FSemi, 11, rgb(0xF0A35E), AlignLeft)
+	textW := bw - 24
+	if cs.Hint && v.BestSAN != "" {
+		label, pc, tc := "Show move", rgb(0x2B4566), rgb(0xDCEBFF)
+		if revealed {
+			label, pc, tc = "Hide", rgb(0x4A3B22), rgb(0xFFD27A)
+		}
+		pw := c.Measure(label, FSemi, 11) + 16
+		px := bx + bw - pw - 8
+		if st.Hover == "hint" {
+			pc = mix(pc, rgb(0xFFFFFF), 0.12)
+		}
+		c.RoundRect(px, y+6, pw, 21, 10.5, pc)
+		c.Text(px+pw/2, y+10.5, label, FSemi, 11, tc, AlignCenter)
+		r.hit(bx, y, bw, h, "hint")
+	}
+	col := rgb(0xE6E8EC)
+	if revealed {
+		col = rgb(0xFFE3A8)
+	}
+	for i, l := range c.Wrap(cs.Text, FMedium, 12.5, textW, 3) {
+		c.Text(bx+12, y+30+float64(i)*17, l, FMedium, 12.5, col, AlignLeft)
 	}
 }
 
@@ -666,7 +742,11 @@ func (r *renderer) moveList(x, y, w, h float64) {
 
 func (r *renderer) empty(footTop float64) {
 	c := r.c
-	c.Logo(W/2-34, 92, 68)
+	if r.st.Set.Coach {
+		c.Cat(W/2, 126, 40, ExprSmug)
+	} else {
+		c.Logo(W/2-34, 92, 68)
+	}
 	c.Text(W/2, 182, "Open a chess game", FSemi, 19, cText, AlignCenter)
 	lines := c.Wrap("I watch your screen, find the board and grade every move — without ever telling you what to play.", FRegular, 13, W-80, 3)
 	for i, l := range lines {
@@ -749,18 +829,18 @@ func (r *renderer) segmented(x, y, w float64, opts []string, sel int, prefix str
 
 func (r *renderer) toggle(x, y, w float64, label, caption string, on bool, id string) float64 {
 	c := r.c
-	h := 40.0
+	h := 36.0
 	if caption != "" {
-		h = 54
+		h = 48
 	}
 	r.hoverBG(x-8, y, w+16, h, 9, id, color.RGBA{})
-	c.Text(x, y+9, label, FMedium, 13, cText, AlignLeft)
+	c.Text(x, y+7, label, FMedium, 13, cText, AlignLeft)
 	if caption != "" {
-		for i, l := range c.Wrap(caption, FRegular, 11.5, w-60, 2) {
-			c.Text(x, y+28+float64(i)*14, l, FRegular, 11.5, cText3, AlignLeft)
+		for i, l := range c.Wrap(caption, FRegular, 11.5, w-60, 1) {
+			c.Text(x, y+26+float64(i)*14, l, FRegular, 11.5, cText3, AlignLeft)
 		}
 	}
-	sx, sy := x+w-38, y+10
+	sx, sy := x+w-38, y+(h-22)/2
 	track := rgb(0x3A3E47)
 	if on {
 		track = cAccent
@@ -783,19 +863,20 @@ func (r *renderer) settings(footTop float64) {
 	r.hoverBG(W-84, y-4, 64, 28, 8, "done", cBtn)
 	c.Text(W-52, y+2.5, "Done", FSemi, 12.5, cInsTxt, AlignCenter)
 	r.hit(W-84, y-4, 64, 28, "done")
-	y += 36
+	y += 34
 	c.Text(x, y, "ENGINE STRENGTH", FSemi, 9.5, cText3, AlignLeft)
-	y += 16
+	y += 15
 	r.segmented(x, y, w, []string{"Fast", "Balanced", "Deep"}, st.Set.Strength, "str")
-	y += 40
+	y += 38
 	c.Text(x, y, "CPU USAGE", FSemi, 9.5, cText3, AlignLeft)
-	y += 16
+	y += 15
 	r.segmented(x, y, w, []string{"Light", "Normal", "Max"}, st.Set.Threads, "thr")
-	y += 44
-	y += r.toggle(x, y, w, "Evaluation bar & score", "", st.Set.ShowEval, "tg_eval") + 2
-	y += r.toggle(x, y, w, "Hints & critical moments", "Tells you when to look closer. Never reveals the move.", st.Set.Hints, "tg_hints") + 2
-	y += r.toggle(x, y, w, "Grade opponent's moves", "", st.Set.GradeOpp, "tg_opp") + 2
-	y += r.toggle(x, y, w, "Always on top", "", st.Set.OnTop, "tg_top") + 8
+	y += 40
+	y += r.toggle(x, y, w, "Gambit the cat coach", "A smug cat comments on every move.", st.Set.Coach, "tg_coach")
+	y += r.toggle(x, y, w, "Evaluation bar & score", "", st.Set.ShowEval, "tg_eval")
+	y += r.toggle(x, y, w, "Hints & critical moments", "Speaks up at checks, tactics and tough spots.", st.Set.Hints, "tg_hints")
+	y += r.toggle(x, y, w, "Grade opponent's moves", "", st.Set.GradeOpp, "tg_opp")
+	y += r.toggle(x, y, w, "Always on top", "", st.Set.OnTop, "tg_top") + 6
 	c.Rect(x, y, w, 1, cSep)
 	y += 12
 	label := fmt.Sprintf("%d piece styles learned", st.SetsCount)
@@ -806,9 +887,9 @@ func (r *renderer) settings(footTop float64) {
 	r.hoverBG(W-20-92, y, 92, 30, 8, "forget", cBtn)
 	c.Text(W-20-46, y+8.5, "Reset styles", FMedium, 12, cText2, AlignCenter)
 	r.hit(W-20-92, y, 92, 30, "forget")
-	y += 42
+	y += 38
 	c.Rect(x, y, w, 1, cSep)
-	y += 12
+	y += 10
 	ust := ""
 	switch st.UpdState {
 	case UpdChecking:
@@ -837,7 +918,7 @@ func (r *renderer) settings(footTop float64) {
 		c.Text(W-20-46, y+8.5, blabel, FMedium, 12, cText2, AlignCenter)
 		r.hit(W-20-92, y, 92, 30, bid)
 	}
-	y += 44
+	y += 40
 	eng := st.EngineName
 	if eng == "" {
 		eng = "Stockfish"

@@ -845,6 +845,7 @@ type View struct {
 	FEN         string
 	BestSAN     string
 	BestMate    int
+	InsightKind string
 }
 
 func (c *Coach) Snapshot() View {
@@ -957,7 +958,7 @@ func (c *Coach) Snapshot() View {
 		if c.cur >= 1 {
 			prev = c.nodes[c.cur-1]
 		}
-		v.Insight = c.insight(prev, C, v.LastOpp)
+		v.Insight, v.InsightKind = c.insight(prev, C, v.LastOpp)
 	}
 	return v
 }
@@ -979,37 +980,46 @@ func gameAccuracy(a []float64) float64 {
 	return (mean + harm) / 2
 }
 
-func (c *Coach) insight(prev, C *Node, lastOpp *MoveView) string {
+func (c *Coach) insight(prev, C *Node, lastOpp *MoveView) (string, string) {
+	if C.legal <= 1 {
+		return "", ""
+	}
 	l1, l2 := C.An.Lines[0], C.An.Lines[1]
 	if l1.Score.Mate > 0 {
-		return "Forced mate available!"
+		return "Forced mate available!", "mate"
+	}
+	if C.Pos.InCheck() {
+		return "You're in check!", "check"
 	}
 	if lastOpp != nil && lastOpp.Class.Bad() {
-		return "They slipped — punish it!"
+		return "They slipped — punish it!", "oppbad"
+	}
+	if l1.Score.Mate < 0 {
+		return "They have mate — defend!", "trouble"
+	}
+	w1 := WinPct(l1.Score)
+	if w1 <= 25 {
+		return "Tough spot — find a defense", "trouble"
 	}
 	if len(l1.PV) == 0 {
-		return ""
+		return "", ""
 	}
 	first, ok := C.Pos.ParseUCI(l1.PV[0])
 	if !ok || (prev != nil && isObvious(prev, C, first)) || (prev == nil && first.Flags&chess.FlagCapture != 0 && C.Pos.SEE(first) >= 200) {
-		return ""
+		return "", ""
 	}
-	if C.Pos.InCheck() {
-		return ""
-	}
-	w1 := WinPct(l1.Score)
 	if len(l2.PV) > 0 && l2.Depth >= l1.Depth-1 && w1-WinPct(l2.Score) >= 15 {
 		if w1 >= 60 {
-			return "Only one move keeps your edge"
+			return "One move keeps your edge", "critical"
 		}
-		return "Only one good move here"
+		return "Only one good move here", "critical"
 	}
 	sw, _ := lineSwing(C.Pos, l1.PV, C.Pos.Turn, 9)
 	if prev != nil {
 		sw += balance(&C.Pos, C.Pos.Turn) - balance(&prev.Pos, C.Pos.Turn)
 	}
 	if sw >= 200 {
-		return "There's a tactic here!"
+		return "There's a tactic here!", "tactic"
 	}
-	return ""
+	return "", ""
 }

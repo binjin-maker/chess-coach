@@ -34,7 +34,7 @@ func waitGraded(c *coach.Coach, ply int, timeout time.Duration) coach.View {
 	end := time.Now().Add(timeout)
 	for {
 		v := c.Snapshot()
-		if ply == 0 || (len(v.Moves) >= ply && !v.Moves[ply-1].Pending && v.Depth >= 14) || time.Now().After(end) {
+		if ply == 0 || (len(v.Moves) >= ply && !v.Moves[ply-1].Pending && (v.Depth >= 16 || v.Terminal != coach.TermNone)) || time.Now().After(end) {
 			return v
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -62,7 +62,14 @@ func main() {
 		{false, "d4 Nf6 c4 e6 Nc3 Bb4 Qc2 O-O a3 Bxc3+ Qxc3 b6 Bg5 Bb7 f3 h6 Bh4 d5 e3 Nbd7 cxd5 Nxd5 Bxd8 Nxc3 Bh4 Nd5"},
 		{true, "e4 c5 Nf3 d6 Bc4 Nc6 O-O e6 d3 Nf6 c3 Be7 Re1 O-O Nbd2 a6 a4 Qc7 Nf1 Bd7 Ng3 Rad8 h3 h6 Be3 Kh8 Qe2 Nh7 d4 cxd4 cxd4 d5 exd5 exd5 Bd3 Bf6 Rac1 Qb6 Rb1 Rfe8"},
 	}
+	only := map[string]bool{}
+	for _, a := range os.Args[2:] {
+		only[a] = true
+	}
 	for gi, g := range games {
+		if len(only) > 0 && !only[fmt.Sprint(gi)] {
+			continue
+		}
 		p := chess.Start()
 		c.Feed(obsFrom(p, g.wb, nil))
 		c.Feed(obsFrom(p, g.wb, nil))

@@ -460,6 +460,9 @@ func (a *App) action(id string) {
 	case "tg_opp":
 		set.GradeOpp = !set.GradeOpp
 		a.saveSettings()
+	case "tg_coach":
+		set.Coach = !set.Coach
+		a.saveSettings()
 	case "forget":
 		a.scanner.ResetStyles()
 	case "update":
