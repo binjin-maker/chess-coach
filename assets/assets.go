@@ -1,6 +1,6 @@
 package assets
 
-import _ "embed"
+import "embed"
 
 //go:embed openings.tsv
 var Openings string
@@ -19,3 +19,6 @@ var FontBold []byte
 
 //go:embed builtin_sets.json
 var BuiltinSets []byte
+
+//go:embed pieces/*.png
+var Pieces embed.FS

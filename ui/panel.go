@@ -92,6 +92,14 @@ type State struct {
 	CatTyping  bool
 	CatShown   int
 	Pose       CatPose
+	Review     *coach.Review
+	ReviewPos  []chess.Position
+	ReviewPly  int
+	ReviewTab  int
+	ReviewLive bool
+	ReviewFrom int
+	Games      []coach.Review
+	LiveID     int64
 }
 
 func HintState(st *State) (ok, revealed bool) {
@@ -160,11 +168,16 @@ func Render(st *State, scale float64) (*image.RGBA, []Hit) {
 	c.Fill(cBG)
 	r.header()
 	footTop := H - 82.0
-	if st.Page == 1 {
+	switch {
+	case st.Page == PageSettings:
 		r.settings(footTop)
-	} else if !st.V.Active {
+	case st.Page == PageReview:
+		r.reviewPage(footTop)
+	case st.Page == PageGames:
+		r.gamesPage(footTop)
+	case !st.V.Active:
 		r.empty(footTop)
-	} else {
+	default:
 		r.main(footTop)
 	}
 	r.footer(footTop)
@@ -216,6 +229,12 @@ func (r *renderer) header() {
 			}
 			c.IconGear(cx, cy, 16, col, bg)
 		}},
+		{"games", func(cx, cy float64, col color.RGBA) {
+			if st.Page == PageGames || st.Page == PageReview {
+				col = cAccent
+			}
+			c.IconHistory(cx, cy, 17, col)
+		}},
 		{"pause", func(cx, cy float64, col color.RGBA) {
 			if st.Paused {
 				col = cAmber
@@ -230,7 +249,7 @@ func (r *renderer) header() {
 		}},
 	}
 	for i, b := range btns {
-		cx := W - 24 - float64(i)*31
+		cx := W - 24 - float64(i)*29
 		cy := 23.0
 		bx, by := cx-14, cy-14
 		if b.id == "close" && st.Hover == "close" {
@@ -444,6 +463,7 @@ func (r *renderer) main(footTop float64) {
 		half := (cw - 8) / 2
 		r.accCard(x0, y, half, 56, "YOU", v.AccUser, v.NUser, v.CountUser, v.EloUser)
 		r.accCard(x0+half+8, y, half, 56, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp, v.EloOpp)
+		r.hit(x0, y, cw, 56, "review")
 		y += 64
 		r.moveList(x0, y, cw, footTop-y-10)
 		return
@@ -460,7 +480,7 @@ func (r *renderer) main(footTop float64) {
 		insCol, insBg = cText3, cCard
 		switch {
 		case v.Terminal != coach.TermNone:
-			ins = "Game over — check your accuracy below."
+			ins = "Game over — tap for your game review"
 		case v.Turn != v.User:
 			ins = "Waiting for your opponent…"
 		case !st.Set.Hints:
@@ -504,6 +524,9 @@ func (r *renderer) main(footTop float64) {
 	default:
 		c.IconBulb(x0+18, y+19, 16, insCol)
 		c.Text(x0+34, y+12, c.Ellipsize(ins, FMedium, 12.5, cw-44), FMedium, 12.5, insCol, AlignLeft)
+		if v.Terminal != coach.TermNone {
+			r.hit(x0, y, cw, 38, "review")
+		}
 	}
 	y += 46
 	if v.Opening != "" {
@@ -514,6 +537,7 @@ func (r *renderer) main(footTop float64) {
 	half := (cw - 8) / 2
 	r.accCard(x0, y, half, 58, "YOU", v.AccUser, v.NUser, v.CountUser, v.EloUser)
 	r.accCard(x0+half+8, y, half, 58, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp, v.EloOpp)
+	r.hit(x0, y, cw, 58, "review")
 	y += 66
 	r.moveList(x0, y, cw, footTop-y-10)
 }
@@ -741,6 +765,16 @@ func (r *renderer) moveList(x, y, w, h float64) {
 	c, st := r.c, r.st
 	v := st.V
 	c.Text(x, y, "MOVES", FSemi, 9.5, cText3, AlignLeft)
+	if len(v.Moves) > 0 {
+		lw := c.Measure("Game review", FSemi, 10.5)
+		col := cInsTxt
+		if st.Hover == "review" {
+			col = rgb(0xCFE3FF)
+		}
+		c.Text(x+w-12, y-1.5, "Game review", FSemi, 10.5, col, AlignRight)
+		c.Chevron(x+w-4, y+5, 7, false, col)
+		r.hit(x+w-lw-18, y-6, lw+20, 20, "review")
+	}
 	y += 16
 	h -= 16
 	if h < 24 {
@@ -1013,6 +1047,7 @@ func (r *renderer) settings(footTop float64) {
 		eng = "Stockfish"
 	}
 	c.Text(x, y, c.Ellipsize(eng+" (GPLv3) · Ctrl+Shift+K shows or hides Kibitz", FRegular, 11, w), FRegular, 11, cText3, AlignLeft)
+	c.Text(x, y+15, "Review pieces: cburnett by Colin M.L. Burnett (GPLv2+)", FRegular, 11, cText3, AlignLeft)
 }
 
 func HitTest(hits []Hit, x, y float64) string {

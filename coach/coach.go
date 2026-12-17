@@ -85,8 +85,9 @@ type Coach struct {
 	orientKnown bool
 	manual      bool
 
-	nodes []*Node
-	cur   int
+	nodes  []*Node
+	cur    int
+	gameID int64
 
 	pendKey    string
 	pendCount  int
@@ -381,6 +382,7 @@ func (c *Coach) curPos() chess.Position {
 }
 
 func (c *Coach) newRoot(p chess.Position, guess bool) {
+	c.gameID = c.now().UnixNano()
 	n := c.makeNode(p, chess.Move{}, "")
 	n.TurnGuess = guess
 	c.nodes = []*Node{n}
@@ -854,6 +856,7 @@ type View struct {
 	BestPromo   int
 	EloUser     int
 	EloOpp      int
+	GameID      int64
 }
 
 func (c *Coach) Snapshot() View {
@@ -874,6 +877,7 @@ func (c *Coach) Snapshot() View {
 	v.Terminal = C.Terminal
 	v.InCheck = C.Pos.InCheck()
 	v.Cur = c.cur
+	v.GameID = c.gameID
 	v.Thinking = c.running != nil
 	switch C.Terminal {
 	case TermMate:

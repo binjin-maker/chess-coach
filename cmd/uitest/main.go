@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"image/png"
 	"os"
+	"time"
 
 	"kibitz/chess"
 	"kibitz/coach"
@@ -143,6 +144,57 @@ func main() {
 	st3.V = v3
 	st3.Set = cset
 	save(out+"/coach_blunder.png", st3, 1)
+
+	rv := coach.Review{ID: 1, Started: time.Now().Add(-12 * time.Minute), StartFEN: chess.StartFEN, User: chess.White, Result: "1-0", Ending: "checkmate", Opening: "Philidor Defense",
+		AccUser: 91.4, AccOpp: 48.2, NUser: 6, NOpp: 6, EloUser: 2050, EloOpp: 600}
+	evals := []int{30, 34, 34, 40, 28, 99, 44, 227, 225, 9000, 9000, 9000, 9000}
+	rp := chess.Start()
+	all := append(append([]string{}, sans...), "Nd5#")
+	allCls := append(append([]coach.Class{}, cls...), coach.CBest)
+	for i, san := range all {
+		m, _ := rp.ParseSAN(san)
+		rm := coach.ReviewMove{Ply: i + 1, Num: rp.Fullmove, Color: rp.Turn, SAN: san, UCI: m.UCI(), Class: allCls[i], Graded: true, EvalOK: true}
+		if evals[i] == 9000 {
+			rm.Eval = engine.Score{Mate: 2}
+		} else {
+			rm.Eval = engine.Score{CP: evals[i]}
+		}
+		switch san {
+		case "g6":
+			rm.Text, rm.BestUCI, rm.BestSAN = "Gives away your advantage.", "b8c6", "Nc6"
+		case "Bxd1":
+			rm.Text, rm.BestUCI, rm.BestSAN = "Allows a forced mate in 2.", "d6e5", "dxe5"
+		case "Nc3":
+			rm.Text, rm.BestUCI, rm.BestSAN = "Good move, though something a bit stronger was there.", "b1c3", "Nc3"
+		case "Nxe5":
+			rm.Text = "Brilliant sacrifice — and it works!"
+		default:
+			rm.Text = "Best move."
+		}
+		if rm.Color == rv.User {
+			rv.CountUser[rm.Class]++
+		} else {
+			rv.CountOpp[rm.Class]++
+		}
+		rv.Moves = append(rv.Moves, rm)
+		rp = rp.Make(m)
+	}
+	str := &ui.State{V: v, Page: ui.PageReview, Status: "Tracking your game", StatusKind: 1, Set: cset, Version: "1.0", Review: &rv, ReviewPos: rv.Positions(), ReviewPly: 8}
+	save(out+"/review_summary.png", str, 1)
+	str.ReviewTab = 1
+	save(out+"/review_moves.png", str, 1)
+	str.ReviewPly = 10
+	save(out+"/review_moves2.png", str, 1.5)
+	rv2 := rv
+	rv2.ID, rv2.Result, rv2.User, rv2.AccUser, rv2.EloUser, rv2.Opening = 2, "1-0", chess.Black, 64.3, 950, "Italian Game: Blackburne-Kostić Gambit"
+	rv2.Started = time.Now().Add(-26 * time.Hour)
+	rv3 := rv
+	rv3.ID, rv3.Result, rv3.Ending = 3, "", ""
+	str.Games = []coach.Review{rv3, rv, rv2}
+	str.LiveID = 3
+	str.Page = ui.PageGames
+	str.Hover = "gm1"
+	save(out+"/games.png", str, 1)
 
 	st4 := &ui.State{V: v, Page: 1, Status: "Tracking your game", StatusKind: 1, Set: cset, EngineName: "Stockfish 17.1", SetsCount: 2, Version: "1.0", Hover: "tg_opp"}
 	save(out+"/settings.png", st4, 1)

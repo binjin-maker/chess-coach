@@ -162,6 +162,10 @@ const (
 	AC_SRC_ALPHA = 0x01
 
 	VK_ESCAPE = 0x1B
+	VK_END    = 0x23
+	VK_HOME   = 0x24
+	VK_LEFT   = 0x25
+	VK_RIGHT  = 0x27
 
 	ERROR_ALREADY_EXISTS = 183
 )

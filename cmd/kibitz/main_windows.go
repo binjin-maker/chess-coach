@@ -3,12 +3,15 @@
 package main
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -61,6 +64,12 @@ type App struct {
 
 	arrow   arrowWin
 	catTick int
+
+	hist         *app.History
+	histSig      string
+	histAt       time.Time
+	autoReviewed int64
+	endGame      int64
 }
 
 var A *App
@@ -133,6 +142,7 @@ func main() {
 	A.savedPath = filepath.Join(cfg, "settings.json")
 	A.saved = app.LoadSaved(A.savedPath)
 	A.store = app.LoadStore(filepath.Join(cfg, "pieces.json"), assets.BuiltinSets)
+	A.hist = app.LoadHistory(filepath.Join(cfg, "games.json"))
 	book := coach.NewBook()
 	go book.Load(assets.Openings)
 	A.coach = coach.New(book, coachSettings(A.saved.Settings), A.requestRefresh)
@@ -163,6 +173,7 @@ func main() {
 	}
 	close(stop)
 	A.saved.Write(A.savedPath)
+	A.hist.Save()
 	A.engMu.Lock()
 	if A.eng != nil {
 		A.eng.Close()
@@ -328,7 +339,109 @@ func (a *App) refresh() {
 	}
 	a.syncArrow()
 	a.syncCat()
+	a.syncHistory()
 	invalidate(a.hwnd)
+}
+
+func (a *App) setReview(rv coach.Review, live bool) {
+	old := a.st.Review
+	follow := old == nil || old.ID != rv.ID || a.st.ReviewPly >= len(old.Moves)
+	a.st.Review = &rv
+	a.st.ReviewPos = rv.Positions()
+	a.st.ReviewLive = live
+	if follow || a.st.ReviewPly > len(rv.Moves) {
+		a.st.ReviewPly = len(rv.Moves)
+	}
+}
+
+func (a *App) openReview(rv coach.Review, live bool, from int) {
+	a.st.Review = nil
+	a.setReview(rv, live)
+	a.st.Page, a.st.ReviewTab, a.st.ReviewFrom = ui.PageReview, 0, from
+}
+
+func (a *App) syncHistory() {
+	v := a.st.V
+	a.st.LiveID = v.GameID
+	pend := 0
+	for _, m := range v.Moves {
+		if m.Pending {
+			pend++
+		}
+	}
+	sig := fmt.Sprintf("%d|%d|%d|%d", v.GameID, len(v.Moves), pend, v.Terminal)
+	if v.Active && (sig != a.histSig || time.Since(a.histAt) > 15*time.Second) {
+		a.histSig, a.histAt = sig, time.Now()
+		if rv, ok := a.coach.Review(); ok {
+			if app.Worth(&rv) {
+				a.hist.Put(rv)
+				pSetTimer.Call(a.hwnd, 8, 2500, 0)
+			}
+			if a.st.Page == ui.PageReview && a.st.ReviewLive && a.st.Review != nil && a.st.Review.ID == rv.ID {
+				a.setReview(rv, true)
+			}
+		}
+	}
+	a.st.Games = a.hist.Games()
+	if v.Terminal != coach.TermNone && v.GameID != 0 && v.Cur == len(v.Moves) && a.endGame != v.GameID {
+		a.endGame = v.GameID
+		pSetTimer.Call(a.hwnd, 9, 4000, 0)
+	}
+}
+
+func (a *App) autoReview() {
+	v := a.st.V
+	if v.Terminal == coach.TermNone || v.GameID != a.endGame || a.autoReviewed == v.GameID || a.st.Page == ui.PageSettings {
+		return
+	}
+	a.autoReviewed = v.GameID
+	if rv, ok := a.coach.Review(); ok && len(rv.Moves) >= 2 {
+		a.openReview(rv, true, ui.PageMain)
+		invalidate(a.hwnd)
+	}
+}
+
+func (a *App) reviewStep(id string) {
+	rv := a.st.Review
+	if rv == nil {
+		return
+	}
+	n := len(rv.Moves)
+	p := a.st.ReviewPly
+	switch id {
+	case "rv_first":
+		p = 0
+	case "rv_prev":
+		p--
+	case "rv_next":
+		p++
+	case "rv_last":
+		p = n
+	case "rv_mistake":
+		found := -1
+		for k := 1; k <= n && found < 0; k++ {
+			j := (p+k-1)%n + 1
+			m := rv.Moves[j-1]
+			if m.Color == rv.User && m.Graded {
+				switch m.Class {
+				case coach.CInaccuracy, coach.CMistake, coach.CMiss, coach.CBlunder:
+					found = j
+				}
+			}
+		}
+		if found < 0 {
+			a.toastLocal("No mistakes in this game — nice!")
+			return
+		}
+		p = found
+	}
+	if p < 0 {
+		p = 0
+	}
+	if p > n {
+		p = n
+	}
+	a.st.ReviewPly, a.st.ReviewTab = p, 1
 }
 
 func (a *App) syncCat() {
@@ -437,6 +550,7 @@ func (a *App) applyUpdate() {
 		return
 	}
 	a.saveSettings()
+	a.hist.Save()
 	if !a.upd.swap() {
 		a.upd.set(updFailed, "")
 		a.updApplying = false
@@ -479,13 +593,32 @@ func (a *App) restartEngine(threads int) {
 func (a *App) action(id string) {
 	dbg("action %s", id)
 	set := &a.st.Set
+	if strings.HasPrefix(id, "rvp") {
+		if k, err := strconv.Atoi(id[3:]); err == nil {
+			a.st.ReviewTab, a.st.ReviewPly = 1, k
+		}
+		a.refresh()
+		return
+	}
+	if strings.HasPrefix(id, "gm") && id != "gm_back" {
+		if i, err := strconv.Atoi(id[2:]); err == nil && i >= 0 && i < len(a.st.Games) {
+			g := a.st.Games[i]
+			a.openReview(g, g.ID == a.st.V.GameID, ui.PageGames)
+		}
+		a.refresh()
+		return
+	}
 	switch id {
 	case "close":
 		postMessage(a.hwnd, WM_CLOSE, 0, 0)
 	case "min":
 		pShowWindow.Call(a.hwnd, SW_MINIMIZE)
 	case "gear":
-		a.st.Page = 1 - a.st.Page
+		if a.st.Page == ui.PageSettings {
+			a.st.Page = ui.PageMain
+		} else {
+			a.st.Page = ui.PageSettings
+		}
 	case "done":
 		a.st.Page = 0
 	case "pause":
@@ -541,6 +674,26 @@ func (a *App) action(id string) {
 		a.applyUpdate()
 	case "chk":
 		go a.upd.check()
+	case "games":
+		if a.st.Page == ui.PageGames {
+			a.st.Page = ui.PageMain
+		} else {
+			a.st.Page = ui.PageGames
+		}
+	case "gm_back":
+		a.st.Page = ui.PageMain
+	case "review":
+		if rv, ok := a.coach.Review(); ok {
+			a.openReview(rv, true, ui.PageMain)
+		} else {
+			a.toastLocal("Play a move first")
+		}
+	case "rv_back":
+		a.st.Page = a.st.ReviewFrom
+	case "rvt0", "rvt1":
+		a.st.ReviewTab = int(id[3] - '0')
+	case "rv_first", "rv_prev", "rv_next", "rv_last", "rv_mistake":
+		a.reviewStep(id)
 	case "hint":
 		if _, revealed := ui.HintState(&a.st); revealed {
 			a.st.RevealFEN, a.st.HideFEN = "", a.st.V.FEN
@@ -662,6 +815,12 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 			pKillTimer.Call(hwnd, 7)
 			a.st.Pose.Blink, a.st.Pose.Ear = false, 0
 			invalidate(hwnd)
+		case 8:
+			pKillTimer.Call(hwnd, 8)
+			a.hist.Save()
+		case 9:
+			pKillTimer.Call(hwnd, 9)
+			a.autoReview()
 		}
 		return 0
 	case WM_HOTKEY:
@@ -696,8 +855,18 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		a.flashMu.Unlock()
 		a.showFlash(r)
 		return 0
+	case WM_KEYDOWN:
+		if a.st.Page == ui.PageReview {
+			ids := map[uintptr]string{VK_LEFT: "rv_prev", VK_RIGHT: "rv_next", VK_HOME: "rv_first", VK_END: "rv_last"}
+			if id, ok := ids[wp]; ok {
+				a.reviewStep(id)
+				invalidate(hwnd)
+				return 0
+			}
+		}
 	case WM_CLOSE:
 		a.hideArrow()
+		a.hist.Save()
 		a.saveSettings()
 		pUnregisterHotKey.Call(hwnd, 1)
 		pDestroyWindow.Call(hwnd)
