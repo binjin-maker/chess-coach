@@ -134,7 +134,7 @@ func (e *Engine) NewGame() {
 	e.Ready()
 }
 
-func (e *Engine) Go(fen string, depth, multiPV int, info func(Line)) (string, error) {
+func (e *Engine) Go(fen string, depth, multiPV int, searchMoves []string, info func(Line)) (string, error) {
 	e.gmu.Lock()
 	defer e.gmu.Unlock()
 	if multiPV != e.multiPV {
@@ -142,7 +142,11 @@ func (e *Engine) Go(fen string, depth, multiPV int, info func(Line)) (string, er
 		e.multiPV = multiPV
 	}
 	e.send("position fen " + fen)
-	e.send("go depth " + strconv.Itoa(depth))
+	cmd := "go depth " + strconv.Itoa(depth)
+	if len(searchMoves) > 0 {
+		cmd += " searchmoves " + strings.Join(searchMoves, " ")
+	}
+	e.send(cmd)
 	for {
 		l, ok := <-e.lines
 		if !ok {

@@ -3,6 +3,7 @@ package coach
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"kibitz/chess"
 	"kibitz/engine"
@@ -33,8 +34,10 @@ type Node struct {
 	Terminal  Term
 	InBook    bool
 	BookName  string
-	TurnGuess bool
-	legal     int
+	TurnGuess   bool
+	Verify      engine.Line
+	VerifyDepth int
+	legal       int
 }
 
 type Obs struct {
@@ -58,12 +61,13 @@ type Settings struct {
 }
 
 type Searcher interface {
-	Go(fen string, depth, multiPV int, info func(engine.Line)) (string, error)
+	Go(fen string, depth, multiPV int, searchMoves []string, info func(engine.Line)) (string, error)
 	Stop()
 }
 
 type job struct {
 	node     *Node
+	verify   *Node
 	depth    int
 	stopped  bool
 	resent   bool
@@ -86,15 +90,17 @@ type Coach struct {
 
 	pendKey    string
 	pendCount  int
+	pendSince  time.Time
 	appliedKey string
 
 	running *job
 	wake    chan struct{}
 	notify  func()
+	now     func() time.Time
 }
 
 func New(book *Book, set Settings, notify func()) *Coach {
-	c := &Coach{book: book, set: set, wake: make(chan struct{}, 1), notify: notify, whiteBottom: true}
+	c := &Coach{book: book, set: set, wake: make(chan struct{}, 1), notify: notify, whiteBottom: true, now: time.Now}
 	go c.analyzer()
 	return c
 }
@@ -346,7 +352,7 @@ func (c *Coach) Feed(o Obs) Event {
 	}
 	key := obsKey(&o)
 	if key != c.pendKey {
-		c.pendKey, c.pendCount = key, 1
+		c.pendKey, c.pendCount, c.pendSince = key, 1, c.now()
 		return Event{}
 	}
 	c.pendCount++
@@ -442,6 +448,22 @@ func (c *Coach) apply(o *Obs) Event {
 		c.cur = best
 		return Event{Accepted: true, Changed: true}
 	}
+	if c.cur >= 1 {
+		prev := c.nodes[c.cur-1]
+		if m, ok := c.findMove(&prev.Pos, o, wb); ok && m != cur.Move {
+			c.cur--
+			c.push(m)
+			return Event{Accepted: true, Changed: true}
+		}
+	}
+	for _, m1 := range cur.Pos.LegalMoves() {
+		mid := cur.Pos.Make(m1)
+		if m2, ok := c.findMove(&mid, o, wb); ok {
+			c.push(m1)
+			c.push(m2)
+			return Event{Accepted: true, Changed: true}
+		}
+	}
 	if cur.TurnGuess && c.cur == 0 {
 		alt := cur.Pos
 		alt.Turn = alt.Turn.Other()
@@ -454,15 +476,16 @@ func (c *Coach) apply(o *Obs) Event {
 			}
 		}
 	}
-	for _, m1 := range cur.Pos.LegalMoves() {
-		mid := cur.Pos.Make(m1)
-		if m2, ok := c.findMove(&mid, o, wb); ok {
-			c.push(m1)
-			c.push(m2)
-			return Event{Accepted: true, Changed: true}
-		}
+	diff, missingOnly := diffCertain(&cur.Pos, o, wb)
+	if missingOnly && diff <= 2 {
+		return Event{Accepted: true}
 	}
-	if c.pendCount >= 4 {
+	if c.premovePreview(&cur.Pos, o, wb) {
+		return Event{Accepted: true}
+	}
+	stable := c.now().Sub(c.pendSince)
+	unc := uncertain(o)
+	if (diff >= 4 && stable >= 1200*time.Millisecond && unc <= 2) || (diff >= 1 && stable >= 4*time.Second && unc == 0) {
 		nwb := c.pickOrientation(o)
 		p, ok, guess := c.positionFromObs(o, nwb)
 		if ok {
@@ -472,6 +495,41 @@ func (c *Coach) apply(o *Obs) Event {
 		}
 	}
 	return Event{}
+}
+
+func diffCertain(p *chess.Position, o *Obs, wb bool) (int, bool) {
+	diff := 0
+	missingOnly := true
+	for i := 0; i < 64; i++ {
+		if !o.Certain[i] {
+			continue
+		}
+		have := p.Board[screenSq(i, wb)]
+		if have == o.Cells[i] {
+			continue
+		}
+		diff++
+		if !(have != chess.Empty && o.Cells[i] == chess.Empty) {
+			missingOnly = false
+		}
+	}
+	return diff, missingOnly
+}
+
+func (c *Coach) premovePreview(p *chess.Position, o *Obs, wb bool) bool {
+	q := *p
+	q.Turn = q.Turn.Other()
+	q.EP = -1
+	if q.SideInCheck(q.Turn.Other()) {
+		return false
+	}
+	for _, m := range q.LegalMoves() {
+		n := q.Make(m)
+		if matches(&n, o, wb, false) {
+			return true
+		}
+	}
+	return false
 }
 
 func certainAt(o *Obs, sq int, wb bool) bool {
@@ -518,7 +576,7 @@ func (c *Coach) kick() {
 	}
 	if c.running != nil && !c.running.stopped {
 		top := c.nextJob()
-		if top == nil || top.node != c.running.node || top.depth != c.running.depth {
+		if top == nil || top.node != c.running.node || top.depth != c.running.depth || top.verify != c.running.verify {
 			c.running.stopped = true
 			if c.running.searcher != nil {
 				c.running.searcher.Stop()
@@ -531,26 +589,66 @@ func (c *Coach) need(n *Node, d int) bool {
 	return n.Terminal == TermNone && n.An.Depth < d && n.An.Reached < d
 }
 
+func playedIsTop(P, N *Node) bool {
+	played := N.Move.UCI()
+	l1, l2 := P.An.Lines[0], P.An.Lines[1]
+	if len(l1.PV) > 0 && l1.PV[0] == played {
+		return true
+	}
+	return len(l2.PV) > 0 && l2.PV[0] == played && l2.Depth >= l1.Depth-1
+}
+
+func (c *Coach) verifyDepth(P *Node) int {
+	d := P.An.Depth
+	if d > 20 {
+		d = 20
+	}
+	if d < c.set.GradeDepth {
+		d = c.set.GradeDepth
+	}
+	return d
+}
+
+func (c *Coach) needVerify(P, N *Node) bool {
+	if N.Terminal != TermNone || N.InBook || N.Grade != nil || P.An.Depth == 0 || len(P.An.Lines[0].PV) == 0 {
+		return false
+	}
+	if playedIsTop(P, N) {
+		return false
+	}
+	return N.VerifyDepth == 0
+}
+
 func (c *Coach) nextJob() *job {
 	if len(c.nodes) == 0 || c.eng == nil {
 		return nil
 	}
 	gd := c.set.GradeDepth
 	C := c.nodes[c.cur]
-	if c.cur >= 1 && c.need(c.nodes[c.cur-1], gd) {
-		return &job{node: c.nodes[c.cur-1], depth: gd}
+	pending := func(i int) *job {
+		P, N := c.nodes[i-1], c.nodes[i]
+		if N.Grade != nil || N.InBook {
+			return nil
+		}
+		if c.need(P, gd) {
+			return &job{node: P, depth: gd}
+		}
+		if c.needVerify(P, N) {
+			return &job{node: P, verify: N, depth: c.verifyDepth(P)}
+		}
+		return nil
+	}
+	if c.cur >= 1 {
+		if j := pending(c.cur); j != nil {
+			return j
+		}
 	}
 	if c.need(C, gd) {
 		return &job{node: C, depth: gd}
 	}
 	for i := c.cur - 1; i >= 1 && i >= c.cur-8; i-- {
-		if c.nodes[i].Grade == nil && !c.nodes[i].InBook {
-			if c.need(c.nodes[i-1], gd) {
-				return &job{node: c.nodes[i-1], depth: gd}
-			}
-			if c.need(c.nodes[i], gd) {
-				return &job{node: c.nodes[i], depth: gd}
-			}
+		if j := pending(i); j != nil {
+			return j
 		}
 	}
 	if c.need(C, c.set.MaxDepth) {
@@ -571,18 +669,32 @@ func (c *Coach) analyzer() {
 		}
 		j.searcher = c.eng
 		c.running = j
-		node, depth, eng := j.node, j.depth, c.eng
+		node, depth, eng, vn := j.node, j.depth, c.eng, j.verify
 		fen := node.Pos.FEN()
+		multi := 2
+		var moves []string
+		if vn != nil {
+			multi = 1
+			moves = []string{vn.Move.UCI()}
+		}
 		c.mu.Unlock()
-		_, err := eng.Go(fen, depth, 2, func(l engine.Line) {
+		_, err := eng.Go(fen, depth, multi, moves, func(l engine.Line) {
 			c.mu.Lock()
 			if j.stopped && !j.resent {
 				j.resent = true
 				eng.Stop()
 			}
-			c.applyLine(node, l)
+			if vn != nil {
+				if l.MultiPV == 1 && l.Depth >= vn.Verify.Depth && len(l.PV) > 0 && l.PV[0] == vn.Move.UCI() {
+					vn.Verify = l
+				}
+			} else {
+				c.applyLine(node, l)
+			}
 			c.mu.Unlock()
-			c.fire()
+			if vn == nil {
+				c.fire()
+			}
 		})
 		c.mu.Lock()
 		if err != nil {
@@ -595,8 +707,12 @@ func (c *Coach) analyzer() {
 			c.fire()
 			continue
 		}
-		if !j.stopped && node.An.Reached < depth {
-			node.An.Reached = depth
+		if !j.stopped {
+			if vn != nil {
+				vn.VerifyDepth = depth
+			} else if node.An.Reached < depth {
+				node.An.Reached = depth
+			}
 		}
 		c.running = nil
 		c.regradeAll()
@@ -644,7 +760,7 @@ func (c *Coach) gradeNode(i int) {
 		return
 	}
 	N, P := c.nodes[i], c.nodes[i-1]
-	if N.Grade != nil && N.Grade.Depth >= c.set.GradeDepth+4 {
+	if N.Grade != nil {
 		return
 	}
 	gd := c.set.GradeDepth
@@ -656,17 +772,28 @@ func (c *Coach) gradeNode(i int) {
 		}
 	}
 	if N.InBook {
-		if N.Grade == nil {
-			N.Grade = &Grade{Class: CBook, Mover: P.Pos.Turn, Accuracy: 100, Depth: 99, Text: "Book move."}
-			if opening != "" {
-				N.Grade.Text = "Theory · " + opening
-			}
+		N.Grade = &Grade{Class: CBook, Mover: P.Pos.Turn, Accuracy: 100, Text: "Book move."}
+		if opening != "" {
+			N.Grade.Text = "Theory · " + opening
 		}
 		return
 	}
 	pReady := P.An.Depth >= gd || (P.An.Reached >= gd && P.An.Depth > 0)
-	nReady := N.Terminal != TermNone || N.An.Depth >= gd || (N.An.Reached >= gd && N.An.Depth > 0)
-	if !pReady || !nReady || len(P.An.Lines[0].PV) == 0 {
+	if !pReady || len(P.An.Lines[0].PV) == 0 {
+		return
+	}
+	played := N.Move.UCI()
+	l1, l2 := P.An.Lines[0], P.An.Lines[1]
+	var after engine.Line
+	switch {
+	case N.Terminal != TermNone:
+	case l1.PV[0] == played:
+		after = l1
+	case len(l2.PV) > 0 && l2.PV[0] == played && l2.Depth >= l1.Depth-1:
+		after = l2
+	case N.VerifyDepth > 0 && len(N.Verify.PV) > 0:
+		after = N.Verify
+	default:
 		return
 	}
 	var prevOpp *Grade
@@ -677,11 +804,7 @@ func (c *Coach) gradeNode(i int) {
 	if i >= 2 {
 		PP = c.nodes[i-2]
 	}
-	g := computeGrade(gradeInput{PP: PP, P: P, N: N, PrevOpp: prevOpp, LegalCount: P.legal, MinDepth: gd, OpeningName: opening})
-	if N.Terminal != TermNone {
-		g.Depth = 99
-	}
-	N.Grade = g
+	N.Grade = computeGrade(gradeInput{PP: PP, P: P, N: N, After: after, PrevOpp: prevOpp, LegalCount: P.legal, OpeningName: opening})
 }
 
 type MoveView struct {
@@ -720,6 +843,8 @@ type View struct {
 	EngineOK    bool
 	Thinking    bool
 	FEN         string
+	BestSAN     string
+	BestMate    int
 }
 
 func (c *Coach) Snapshot() View {
@@ -819,6 +944,14 @@ func (c *Coach) Snapshot() View {
 			break
 		}
 	}
+	if C.Terminal == TermNone && C.Pos.Turn == v.User && C.An.Depth > 0 && len(C.An.Lines[0].PV) > 0 {
+		if m, ok := C.Pos.ParseUCI(C.An.Lines[0].PV[0]); ok {
+			v.BestSAN = C.Pos.SAN(m)
+			if C.An.Lines[0].Score.Mate > 0 {
+				v.BestMate = C.An.Lines[0].Score.Mate
+			}
+		}
+	}
 	if c.set.Hints && C.Terminal == TermNone && C.Pos.Turn == v.User && C.An.Depth >= c.set.GradeDepth {
 		var prev *Node
 		if c.cur >= 1 {
@@ -849,10 +982,10 @@ func gameAccuracy(a []float64) float64 {
 func (c *Coach) insight(prev, C *Node, lastOpp *MoveView) string {
 	l1, l2 := C.An.Lines[0], C.An.Lines[1]
 	if l1.Score.Mate > 0 {
-		return "There's a forced mate here. Find it!"
+		return "Forced mate available!"
 	}
 	if lastOpp != nil && lastOpp.Class.Bad() {
-		return "Your opponent slipped — look for the punishment."
+		return "They slipped — punish it!"
 	}
 	if len(l1.PV) == 0 {
 		return ""
@@ -867,16 +1000,16 @@ func (c *Coach) insight(prev, C *Node, lastOpp *MoveView) string {
 	w1 := WinPct(l1.Score)
 	if len(l2.PV) > 0 && l2.Depth >= l1.Depth-1 && w1-WinPct(l2.Score) >= 15 {
 		if w1 >= 60 {
-			return "Critical moment — only one move keeps your edge."
+			return "Only one move keeps your edge"
 		}
-		return "Critical moment — only one move holds."
+		return "Only one good move here"
 	}
 	sw, _ := lineSwing(C.Pos, l1.PV, C.Pos.Turn, 9)
 	if prev != nil {
 		sw += balance(&C.Pos, C.Pos.Turn) - balance(&prev.Pos, C.Pos.Turn)
 	}
 	if sw >= 200 {
-		return "There's a tactic in this position."
+		return "There's a tactic here!"
 	}
 	return ""
 }

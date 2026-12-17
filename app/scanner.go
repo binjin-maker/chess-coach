@@ -45,6 +45,8 @@ type Scanner struct {
 	goodOnce  bool
 	lastHash  uint64
 	sameCount int
+	lastObs   coach.Obs
+	haveObs   bool
 }
 
 func frameHash(f *vision.Frame) uint64 {
@@ -224,6 +226,9 @@ func (s *Scanner) step() {
 	if h := frameHash(f); h == s.lastHash && !learn {
 		s.sameCount++
 		if s.sameCount > 3 {
+			if s.haveObs {
+				s.coach.Feed(s.lastObs)
+			}
 			return
 		}
 	} else {
@@ -249,6 +254,7 @@ func (s *Scanner) step() {
 		}
 	}
 	if !ok {
+		s.haveObs = false
 		if s.goodOnce {
 			s.setStatus("Can't see the pieces clearly", 2, "Close any popups over the board")
 		} else {
@@ -263,6 +269,7 @@ func (s *Scanner) step() {
 		o.Certain[i] = rd.Cells[i].Certain
 		o.Highlight[i] = rd.Highlight[i]
 	}
+	s.lastObs, s.haveObs = o, true
 	ev := s.coach.Feed(o)
 	if ev.Accepted {
 		s.learnPending(ps, ev, ss, rd)

@@ -51,7 +51,7 @@ func main() {
 		panic(err)
 	}
 	fmt.Println("engine:", eng.Name)
-	c := coach.New(book, coach.Settings{GradeDepth: 14, MaxDepth: 18, Hints: true}, nil)
+	c := coach.New(book, coach.Settings{GradeDepth: 16, MaxDepth: 18, Hints: true}, nil)
 	c.SetEngine(eng, "")
 	games := []struct {
 		wb    bool
@@ -60,6 +60,7 @@ func main() {
 		{true, "e4 e5 Nf3 Nc6 Bc4 Nd4 Nxe5 Qg5 Nxf7 Qxg2 Rf1 Qxe4+ Be2 Nf3#"},
 		{true, "e4 e5 Nf3 d6 Bc4 Bg4 Nc3 g6 Nxe5 Bxd1 Bxf7+ Ke7 Nd5#"},
 		{false, "d4 Nf6 c4 e6 Nc3 Bb4 Qc2 O-O a3 Bxc3+ Qxc3 b6 Bg5 Bb7 f3 h6 Bh4 d5 e3 Nbd7 cxd5 Nxd5 Bxd8 Nxc3 Bh4 Nd5"},
+		{true, "e4 c5 Nf3 d6 Bc4 Nc6 O-O e6 d3 Nf6 c3 Be7 Re1 O-O Nbd2 a6 a4 Qc7 Nf1 Bd7 Ng3 Rad8 h3 h6 Be3 Kh8 Qe2 Nh7 d4 cxd4 cxd4 d5 exd5 exd5 Bd3 Bf6 Rac1 Qb6 Rb1 Rfe8"},
 	}
 	for gi, g := range games {
 		p := chess.Start()

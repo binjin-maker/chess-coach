@@ -71,12 +71,12 @@ func init() { runtime.LockOSThread() }
 func sleepPump(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }
 
 func coachSettings(s ui.AppSettings) coach.Settings {
-	gd, md := 14, 20
+	gd, md := 16, 20
 	switch s.Strength {
 	case 0:
-		gd, md = 12, 16
+		gd, md = 13, 16
 	case 2:
-		gd, md = 16, 24
+		gd, md = 18, 24
 	}
 	return coach.Settings{GradeDepth: gd, MaxDepth: md, Hints: s.Hints}
 }
@@ -466,6 +466,12 @@ func (a *App) action(id string) {
 		a.applyUpdate()
 	case "chk":
 		go a.upd.check()
+	case "hint":
+		if a.st.RevealFEN == a.st.V.FEN {
+			a.st.RevealFEN = ""
+		} else {
+			a.st.RevealFEN = a.st.V.FEN
+		}
 	}
 	a.refresh()
 }

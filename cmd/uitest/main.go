@@ -46,8 +46,14 @@ func main() {
 	v.CountOpp[coach.CMistake] = 1
 	v.CountOpp[coach.CBlunder] = 1
 	v.CountOpp[coach.CInaccuracy] = 1
-	st = &ui.State{V: v, Status: "Tracking your game", StatusKind: 1, Detail: "584 px board · you're White", Set: set, EvalFrac: 0.97, AutoScroll: true, Version: "1.0"}
+	v.FEN = "x"
+	v.BestSAN = "Nd5#"
+	v.BestMate = 1
+	st = &ui.State{V: v, Status: "Tracking your game", StatusKind: 1, Detail: "584 px board · you're White", Set: set, EvalFrac: 0.97, AutoScroll: true, Version: "1.0", Hover: "hint"}
 	save(out+"/main_mate.png", st, 1)
+	st.RevealFEN = "x"
+	st.Hover = ""
+	save(out+"/main_mate_revealed.png", st, 1)
 
 	lu2 := moves[8]
 	lu2.Text = "Brilliant sacrifice — and it works!"

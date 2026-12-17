@@ -165,9 +165,9 @@ func plural(kind int) string {
 
 type gradeInput struct {
 	PP, P, N    *Node
+	After       engine.Line
 	PrevOpp     *Grade
 	LegalCount  int
-	MinDepth    int
 	OpeningName string
 }
 
@@ -175,36 +175,28 @@ func computeGrade(in gradeInput) *Grade {
 	P, N := in.P, in.N
 	mover := P.Pos.Turn
 	played := N.Move.UCI()
-	g := &Grade{Mover: mover, Depth: N.An.Depth}
+	g := &Grade{Mover: mover, Depth: in.After.Depth}
+	l1 := P.An.Lines[0]
+	l2 := P.An.Lines[1]
+	hasL2 := len(l2.PV) > 0 && l2.Depth >= l1.Depth-1
 	if in.LegalCount == 1 {
 		g.Class = CForced
 		g.Accuracy = 100
 		g.Text = "Only legal move."
-		if P.An.Depth > 0 {
-			g.WinBefore = WinPct(P.An.Lines[0].Score)
-			g.WinAfter = g.WinBefore
-		}
+		g.WinBefore = WinPct(l1.Score)
+		g.WinAfter = g.WinBefore
 		return g
 	}
-	l1 := P.An.Lines[0]
-	l2 := P.An.Lines[1]
-	hasL2 := len(l2.PV) > 0 && l2.Depth >= l1.Depth-1
-	var after engine.Score
-	switch {
-	case N.Terminal == TermMate:
-		after = engine.Score{Mate: 1}
-	case N.Terminal == TermDraw:
-		after = engine.Score{CP: 0}
-	case len(l1.PV) > 0 && l1.PV[0] == played:
-		after = l1.Score
-	case hasL2 && l2.PV[0] == played:
-		after = l2.Score
-	default:
-		after = N.An.Lines[0].Score.Neg()
+	after := in.After
+	switch N.Terminal {
+	case TermMate:
+		after = engine.Line{Score: engine.Score{Mate: 1}, PV: []string{played}}
+	case TermDraw:
+		after = engine.Line{Score: engine.Score{CP: 0}, PV: []string{played}}
 	}
 	wb := WinPct(l1.Score)
-	wa := WinPct(after)
-	if after.Mate > 0 && l1.Score.Mate > 0 {
+	wa := WinPct(after.Score)
+	if after.Score.Mate > 0 && l1.Score.Mate > 0 {
 		wa = wb
 	}
 	loss := wb - wa
@@ -213,17 +205,11 @@ func computeGrade(in gradeInput) *Grade {
 	}
 	g.WinBefore, g.WinAfter = wb, wa
 	g.Accuracy = MoveAccuracy(wb, wa)
-	isBest := (len(l1.PV) > 0 && l1.PV[0] == played) || (loss < 0.3 && math.Abs(float64(after.CP-l1.Score.CP)) <= 5 && after.Mate == l1.Score.Mate)
-	if N.InBook {
-		g.Class = CBook
-		g.Accuracy = 100
-		if in.OpeningName != "" {
-			g.Text = "Theory · " + in.OpeningName
-		} else {
-			g.Text = "Book move."
-		}
-		return g
+	diff := l1.Score.CP - after.Score.CP
+	if diff < 0 {
+		diff = -diff
 	}
+	isBest := (len(l1.PV) > 0 && l1.PV[0] == played) || (after.Score.Mate == l1.Score.Mate && diff <= 3 && (after.Score.Mate == 0 || after.Score.Mate > 0))
 	switch {
 	case isBest:
 		g.Class = CBest
@@ -232,21 +218,21 @@ func computeGrade(in gradeInput) *Grade {
 		} else if hasL2 && WinPct(l1.Score)-WinPct(l2.Score) >= 10 && wb < 97 && !isObvious(in.PP, P, N.Move) && in.LegalCount >= 3 && !P.Pos.InCheck() {
 			g.Class = CGreat
 		}
-	case loss < 2:
+	case loss < 1.6:
 		g.Class = CExcellent
-	case loss < 5:
+	case loss < 4.5:
 		g.Class = CGood
-	case loss < 10:
+	case loss < 9:
 		g.Class = CInaccuracy
-	case loss < 20:
+	case loss < 17:
 		g.Class = CMistake
 	default:
 		g.Class = CBlunder
 	}
-	if !isBest && after.Mate < 0 && l1.Score.Mate >= 0 {
+	if !isBest && after.Score.Mate < 0 && l1.Score.Mate >= 0 {
 		g.Class = CBlunder
 	}
-	if !isBest && l1.Score.Mate > 0 && after.Mate <= 0 {
+	if !isBest && l1.Score.Mate > 0 && after.Score.Mate <= 0 {
 		switch {
 		case wa < 50:
 			g.Class = CBlunder
@@ -309,7 +295,7 @@ func isBrilliant(P, N *Node, wb, wa float64) bool {
 	return gained-after <= -200 && after > before+100
 }
 
-func explain(g *Grade, P, N *Node, l1 engine.Line, after engine.Score) string {
+func explain(g *Grade, P, N *Node, l1 engine.Line, after engine.Line) string {
 	wb, wa := g.WinBefore, g.WinAfter
 	mover := g.Mover
 	switch g.Class {
@@ -341,34 +327,29 @@ func explain(g *Grade, P, N *Node, l1 engine.Line, after engine.Score) string {
 	if N.Terminal == TermDraw {
 		return "Stalemate — that throws away the win."
 	}
-	nl := N.An.Lines[0]
-	if N.Terminal == TermNone && nl.Score.Mate > 0 {
-		return fmt.Sprintf("Allows a forced mate in %d.", nl.Score.Mate)
+	if N.Terminal == TermNone && after.Score.Mate < 0 {
+		return fmt.Sprintf("Allows a forced mate in %d.", -after.Score.Mate)
 	}
-	if N.Terminal == TermNone && len(nl.PV) > 0 {
-		if r, ok := N.Pos.ParseUCI(nl.PV[0]); ok && r.Flags&chess.FlagCapture != 0 {
+	if N.Terminal == TermNone && len(after.PV) > 1 {
+		if r, ok := N.Pos.ParseUCI(after.PV[1]); ok && r.Flags&chess.FlagCapture != 0 {
 			net := N.Pos.SEE(r) - capturedValue(&P.Pos, N.Move)
 			if net >= 150 {
 				return "Hangs " + plural(N.Pos.Board[r.To].Kind()) + "."
 			}
 		}
-		line := append([]string{N.Move.UCI()}, nl.PV...)
-		if sw, lost := lineSwing(P.Pos, line, mover, 9); sw <= -200 {
+		if sw, lost := lineSwing(P.Pos, after.PV, mover, 9); sw <= -200 {
 			if lost > 0 {
 				return "Loses " + plural(lost) + " to a tactic."
 			}
 			return "Loses material to a tactic."
 		}
 	}
-	if l1.Score.Mate > 0 && after.Mate <= 0 {
+	if l1.Score.Mate > 0 && after.Score.Mate <= 0 {
 		return "Missed a forced mate."
 	}
 	if len(l1.PV) > 0 {
 		bestSw, _ := lineSwing(P.Pos, l1.PV, mover, 9)
-		var playedSw int
-		if len(nl.PV) > 0 {
-			playedSw, _ = lineSwing(P.Pos, append([]string{N.Move.UCI()}, nl.PV...), mover, 9)
-		}
+		playedSw, _ := lineSwing(P.Pos, after.PV, mover, 9)
 		if bestSw >= 200 && bestSw-playedSw >= 150 {
 			if g.Class == CMiss {
 				return "Missed the chance to punish their mistake."
@@ -385,8 +366,16 @@ func explain(g *Grade, P, N *Node, l1 engine.Line, after engine.Score) string {
 		return "Gives away your advantage."
 	case wa < 30 && wb >= 45:
 		return "Lets your opponent take over."
+	case wb >= 55 && g.Class == CInaccuracy:
+		return "Gives back some of your advantage."
+	case wb >= 55:
+		return "Lets a big chunk of your advantage slip."
+	case wb >= 40 && wa < 40:
+		return "Puts you on the back foot."
 	case g.Class == CInaccuracy:
 		return "A slightly better plan was available."
+	case wb < 40:
+		return "Makes a tough position even harder."
 	}
 	return "There was a much stronger move here."
 }

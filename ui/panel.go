@@ -83,6 +83,7 @@ type State struct {
 	UpdState   int
 	UpdVer     string
 	UpdPct     int
+	RevealFEN  string
 }
 
 type renderer struct {
@@ -392,6 +393,8 @@ func (r *renderer) main(footTop float64) {
 	y += 78
 	ins := v.Insight
 	insCol, insBg := cInsTxt, cInsight
+	clickable := ins != "" && v.BestSAN != ""
+	revealed := clickable && st.RevealFEN != "" && st.RevealFEN == v.FEN
 	if ins == "" {
 		insCol, insBg = cText3, cCard
 		switch {
@@ -407,9 +410,45 @@ func (r *renderer) main(footTop float64) {
 			ins = "No alarms here — trust your plan."
 		}
 	}
+	if clickable {
+		hb := insBg
+		if st.Hover == "hint" {
+			hb = mix(insBg, rgb(0xFFFFFF), 0.05)
+		}
+		if revealed {
+			hb = rgb(0x33291A)
+			if st.Hover == "hint" {
+				hb = rgb(0x3B3020)
+			}
+		}
+		insBg = hb
+	}
 	c.RoundRect(x0, y, cw, 38, 10, insBg)
-	c.IconBulb(x0+18, y+19, 16, insCol)
-	c.Text(x0+34, y+12, c.Ellipsize(ins, FMedium, 12.5, cw-44), FMedium, 12.5, insCol, AlignLeft)
+	switch {
+	case revealed:
+		gold := rgb(0xFFD27A)
+		c.IconBulb(x0+18, y+19, 16, gold)
+		tx := x0 + 34
+		tx += c.Text(tx, y+12, "Try ", FMedium, 12.5, gold, AlignLeft)
+		tx += c.Text(tx, y+12, v.BestSAN, FBold, 12.5, rgb(0xFFF1D0), AlignLeft)
+		if v.BestMate > 0 {
+			c.Text(tx, y+12, fmt.Sprintf(" — mate in %d", v.BestMate), FMedium, 12.5, gold, AlignLeft)
+		}
+		pw := c.Measure("Hide", FSemi, 11) + 16
+		c.RoundRect(x0+cw-pw-8, y+8, pw, 22, 11, rgb(0x4A3B22))
+		c.Text(x0+cw-8-pw/2, y+13, "Hide", FSemi, 11, gold, AlignCenter)
+		r.hit(x0, y, cw, 38, "hint")
+	case clickable:
+		c.IconBulb(x0+18, y+19, 16, insCol)
+		pw := c.Measure("Show move", FSemi, 11) + 16
+		c.Text(x0+34, y+12, c.Ellipsize(ins, FMedium, 12.5, cw-44-pw-6), FMedium, 12.5, insCol, AlignLeft)
+		c.RoundRect(x0+cw-pw-8, y+8, pw, 22, 11, rgb(0x2B4566))
+		c.Text(x0+cw-8-pw/2, y+13, "Show move", FSemi, 11, rgb(0xDCEBFF), AlignCenter)
+		r.hit(x0, y, cw, 38, "hint")
+	default:
+		c.IconBulb(x0+18, y+19, 16, insCol)
+		c.Text(x0+34, y+12, c.Ellipsize(ins, FMedium, 12.5, cw-44), FMedium, 12.5, insCol, AlignLeft)
+	}
 	y += 46
 	if v.Opening != "" {
 		c.BookIcon(x0+9, y+9, 13, cBook, cBG)
