@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["Kibitz.ex_", "version.txt", "testdata/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Fetch Stockfish
+        run: |
+          curl -fsSL -o sf.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-avx2.zip
+          unzip -q sf.zip -d sf
+          gzip -9 -c sf/stockfish/stockfish-windows-x86-64-avx2.exe > assets/stockfish.exe.gz
+          rm -rf sf sf.zip
+
+      - name: Test
+        run: go test ./chess ./app
+
+      - name: Build
+        run: |
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w" -o Kibitz.ex_ ./cmd/kibitz
+          sed -n 's/^const version = "\(.*\)"$/\1/p' cmd/kibitz/version.go > version.txt
+          test -s version.txt
+          grep -a -q "KBVERSION:$(cat version.txt):END" Kibitz.ex_
+
+      - name: Publish
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add Kibitz.ex_ version.txt
+          git commit -m "Build Kibitz $(cat version.txt) [skip ci]" || exit 0
+          git push

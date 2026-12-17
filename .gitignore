@@ -1,0 +1,4 @@
+build/
+*.exe
+assets/stockfish.exe.gz
+testdata/synth/
