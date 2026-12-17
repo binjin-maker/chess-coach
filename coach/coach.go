@@ -26,14 +26,14 @@ type Analysis struct {
 }
 
 type Node struct {
-	Pos       chess.Position
-	Move      chess.Move
-	SAN       string
-	An        Analysis
-	Grade     *Grade
-	Terminal  Term
-	InBook    bool
-	BookName  string
+	Pos         chess.Position
+	Move        chess.Move
+	SAN         string
+	An          Analysis
+	Grade       *Grade
+	Terminal    Term
+	InBook      bool
+	BookName    string
 	TurnGuess   bool
 	Verify      engine.Line
 	VerifyDepth int
