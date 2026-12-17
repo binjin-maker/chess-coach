@@ -62,6 +62,7 @@ type AppSettings struct {
 	GradeOpp bool `json:"gradeOpp"`
 	OnTop    bool `json:"onTop"`
 	Coach    bool `json:"coach"`
+	AutoShow bool `json:"autoShow"`
 }
 
 type State struct {
@@ -85,6 +86,46 @@ type State struct {
 	UpdVer     string
 	UpdPct     int
 	RevealFEN  string
+	HideFEN    string
+	ArrowOn    bool
+	Cat        CatSays
+	CatTyping  bool
+	CatShown   int
+	Pose       CatPose
+}
+
+func HintState(st *State) (ok, revealed bool) {
+	v := st.V
+	if v.Insight == "" || v.BestSAN == "" || v.FEN == "" {
+		return false, false
+	}
+	if st.RevealFEN == v.FEN {
+		return true, true
+	}
+	if st.Set.AutoShow && st.HideFEN != v.FEN {
+		return true, true
+	}
+	return true, false
+}
+
+func CatContext(st *State) CatCtx {
+	ok, rev := HintState(st)
+	return CatCtx{HintOK: ok, Revealed: rev, Auto: rev && st.RevealFEN != st.V.FEN, Arrow: st.ArrowOn, GradeOpp: st.Set.GradeOpp}
+}
+
+func revealText(st *State) string {
+	v := st.V
+	if st.ArrowOn {
+		if v.BestMate > 0 {
+			return fmt.Sprintf("Follow the arrow — mate in %d", v.BestMate)
+		}
+		return "Follow the arrow on your board"
+	}
+	t := MoveWords(v)
+	if v.BestMate > 0 {
+		t += fmt.Sprintf(" · mate in %d", v.BestMate)
+	}
+	return t
 }
 
 type renderer struct {
@@ -389,20 +430,20 @@ func (r *renderer) main(footTop float64) {
 	}
 	if st.Set.Coach {
 		y = 112
-		r.catStrip(x0, y, cw, 88)
-		y += 94
-		r.moveCard(x0, y, cw, 72, v.LastUser, true, true)
-		y += 78
-		r.moveCard(x0, y, cw, 58, v.LastOpp, false, true)
-		y += 64
+		r.catStrip(x0, y, cw, 112)
+		y += 118
+		r.moveCard(x0, y, cw, 46, v.LastUser, true, true)
+		y += 52
+		r.moveCard(x0, y, cw, 46, v.LastOpp, false, true)
+		y += 52
 		if v.Opening != "" {
 			c.BookIcon(x0+9, y+9, 13, cBook, cBG)
 			c.Text(x0+22, y+3, c.Ellipsize(v.Opening, FMedium, 12, cw-24), FMedium, 12, cBook, AlignLeft)
 		}
 		y += 24
 		half := (cw - 8) / 2
-		r.accCard(x0, y, half, 56, "YOU", v.AccUser, v.NUser, v.CountUser)
-		r.accCard(x0+half+8, y, half, 56, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp)
+		r.accCard(x0, y, half, 56, "YOU", v.AccUser, v.NUser, v.CountUser, v.EloUser)
+		r.accCard(x0+half+8, y, half, 56, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp, v.EloOpp)
 		y += 64
 		r.moveList(x0, y, cw, footTop-y-10)
 		return
@@ -414,8 +455,7 @@ func (r *renderer) main(footTop float64) {
 	y += 78
 	ins := v.Insight
 	insCol, insBg := cInsTxt, cInsight
-	clickable := ins != "" && v.BestSAN != ""
-	revealed := clickable && st.RevealFEN != "" && st.RevealFEN == v.FEN
+	clickable, revealed := HintState(st)
 	if ins == "" {
 		insCol, insBg = cText3, cCard
 		switch {
@@ -449,13 +489,8 @@ func (r *renderer) main(footTop float64) {
 	case revealed:
 		gold := rgb(0xFFD27A)
 		c.IconBulb(x0+18, y+19, 16, gold)
-		tx := x0 + 34
-		tx += c.Text(tx, y+12, "Try ", FMedium, 12.5, gold, AlignLeft)
-		tx += c.Text(tx, y+12, v.BestSAN, FBold, 12.5, rgb(0xFFF1D0), AlignLeft)
-		if v.BestMate > 0 {
-			c.Text(tx, y+12, fmt.Sprintf(" — mate in %d", v.BestMate), FMedium, 12.5, gold, AlignLeft)
-		}
 		pw := c.Measure("Hide", FSemi, 11) + 16
+		c.Text(x0+34, y+12, c.Ellipsize(revealText(st), FSemi, 12.5, cw-44-pw-6), FSemi, 12.5, rgb(0xFFE3A8), AlignLeft)
 		c.RoundRect(x0+cw-pw-8, y+8, pw, 22, 11, rgb(0x4A3B22))
 		c.Text(x0+cw-8-pw/2, y+13, "Hide", FSemi, 11, gold, AlignCenter)
 		r.hit(x0, y, cw, 38, "hint")
@@ -477,8 +512,8 @@ func (r *renderer) main(footTop float64) {
 	}
 	y += 24
 	half := (cw - 8) / 2
-	r.accCard(x0, y, half, 58, "YOU", v.AccUser, v.NUser, v.CountUser)
-	r.accCard(x0+half+8, y, half, 58, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp)
+	r.accCard(x0, y, half, 58, "YOU", v.AccUser, v.NUser, v.CountUser, v.EloUser)
+	r.accCard(x0+half+8, y, half, 58, "OPPONENT", v.AccOpp, v.NOpp, v.CountOpp, v.EloOpp)
 	y += 66
 	r.moveList(x0, y, cw, footTop-y-10)
 }
@@ -495,6 +530,10 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user, compac
 	if compact {
 		rad -= 3
 	}
+	row := h < 50
+	if row {
+		rad = 12
+	}
 	bx, by := x+14+rad, y+h/2
 	if big && !compact {
 		by = y + 34
@@ -508,12 +547,19 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user, compac
 	if compact {
 		ly = y + 8
 	}
+	if row {
+		ly = y + 6
+	}
 	c.Text(tx, ly, label, FSemi, 9.5, cText3, AlignLeft)
 	if mv == nil {
 		c.Badge(bx, by, rad, coach.CNone)
 		msg := "Your first move will be graded here."
 		if !user {
 			msg = "Their moves show up here."
+		}
+		if row {
+			c.Text(tx, ly+13, c.Ellipsize(msg, FMedium, 12.5, w-(tx-x)-10), FMedium, 12.5, cText2, AlignLeft)
+			return
 		}
 		c.Text(tx, ly+16, c.Ellipsize(msg, FMedium, 13, w-(tx-x)-10), FMedium, 13, cText2, AlignLeft)
 		return
@@ -537,7 +583,13 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user, compac
 	if compact {
 		fs -= 1
 	}
+	if row {
+		fs = 13.5
+	}
 	ty := ly + 14
+	if row {
+		ty = ly + 12
+	}
 	nw := c.Text(tx, ty, num, FMedium, fs, cText3, AlignLeft)
 	sw := c.Text(tx+nw+4, ty, mv.SAN, FSemi, fs, cText, AlignLeft)
 	ctext := "Analyzing…"
@@ -551,6 +603,9 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user, compac
 	}
 	if ctext != "" {
 		c.Text(tx+nw+4+sw+8, ty, "· "+ctext, FSemi, fs, ccol, AlignLeft)
+	}
+	if row {
+		return
 	}
 	text := mv.Text
 	if mv.Pending {
@@ -576,12 +631,14 @@ func (r *renderer) moveCard(x, y, w, h float64, mv *coach.MoveView, user, compac
 func (r *renderer) catStrip(x, y, w, h float64) {
 	c, st := r.c, r.st
 	v := st.V
-	hintOK := v.Insight != "" && v.BestSAN != ""
-	revealed := hintOK && st.RevealFEN != "" && st.RevealFEN == v.FEN
-	cs := CatLine(v, hintOK, revealed)
+	cs := st.Cat
+	if cs.Text == "" {
+		cs = CatLine(v, CatContext(st))
+	}
+	_, revealed := HintState(st)
 	cy := y + h/2
-	c.Cat(x+35, cy, 35, cs.Expr)
-	bx, bw := x+80, w-80
+	c.CatPosed(x+34, cy, 34, cs.Expr, st.Pose)
+	bx, bw := x+78, w-78
 	border, fill := rgb(0x313846), rgb(0x20242C)
 	if cs.Hint {
 		border, fill = rgb(0x3D5277), rgb(0x1C2638)
@@ -593,8 +650,15 @@ func (r *renderer) catStrip(x, y, w, h float64) {
 	c.Poly([][2]float64{{bx + 1, cy - 8}, {bx - 7, cy - 1}, {bx + 1, cy + 6}}, border)
 	c.RoundRect(bx+1, y+1, bw-2, h-2, 11, fill)
 	c.Poly([][2]float64{{bx + 2.5, cy - 6.5}, {bx - 4.5, cy - 1}, {bx + 2.5, cy + 4.5}}, fill)
-	c.Text(bx+12, y+9, "Gambit", FSemi, 11, rgb(0xF0A35E), AlignLeft)
-	textW := bw - 24
+	nw := c.Text(bx+12, y+9, "Gambit", FSemi, 11, rgb(0xF0A35E), AlignLeft)
+	if st.CatTyping || v.Thinking {
+		dots := "talking"
+		if !st.CatTyping {
+			dots = "thinking"
+		}
+		c.Text(bx+12+nw+6, y+9.5, dots, FRegular, 10, cText3, AlignLeft)
+	}
+	textW := bw - 22
 	if cs.Hint && v.BestSAN != "" {
 		label, pc, tc := "Show move", rgb(0x2B4566), rgb(0xDCEBFF)
 		if revealed {
@@ -613,14 +677,38 @@ func (r *renderer) catStrip(x, y, w, h float64) {
 	if revealed {
 		col = rgb(0xFFE3A8)
 	}
-	for i, l := range c.Wrap(cs.Text, FMedium, 12.5, textW, 3) {
-		c.Text(bx+12, y+30+float64(i)*17, l, FMedium, 12.5, col, AlignLeft)
+	lines := c.Wrap(cs.Text, FMedium, 12, textW, 5)
+	left := -1
+	if st.CatTyping {
+		left = st.CatShown
+	}
+	for i, l := range lines {
+		if left == 0 {
+			break
+		}
+		if left > 0 {
+			rs := []rune(l)
+			if len(rs) > left {
+				l = string(rs[:left])
+				left = 0
+			} else {
+				left -= len(rs) + 1
+				if left < 0 {
+					left = 0
+				}
+			}
+		}
+		c.Text(bx+11, y+29+float64(i)*16, l, FMedium, 12, col, AlignLeft)
 	}
 }
 
-func (r *renderer) accCard(x, y, w, h float64, label string, acc float64, n int, counts [coach.ClassCount]int) {
+func (r *renderer) accCard(x, y, w, h float64, label string, acc float64, n int, counts [coach.ClassCount]int, elo int) {
 	c := r.c
 	c.RoundRect(x, y, w, h, 10, cCard)
+	if elo > 0 {
+		c.Text(x+w-10, y+h-22, fmt.Sprintf("~%d", elo), FSemi, 13, cText, AlignRight)
+		c.Text(x+w-10, y+h-33, "EST. ELO", FSemi, 8, cText3, AlignRight)
+	}
 	c.Text(x+12, y+9, label, FSemi, 9.5, cText3, AlignLeft)
 	val := "—"
 	if n > 0 {
@@ -875,6 +963,7 @@ func (r *renderer) settings(footTop float64) {
 	y += r.toggle(x, y, w, "Gambit the cat coach", "A smug cat comments on every move.", st.Set.Coach, "tg_coach")
 	y += r.toggle(x, y, w, "Evaluation bar & score", "", st.Set.ShowEval, "tg_eval")
 	y += r.toggle(x, y, w, "Hints & critical moments", "Speaks up at checks, tactics and tough spots.", st.Set.Hints, "tg_hints")
+	y += r.toggle(x, y, w, "Always show hints", "Draws the arrow as soon as a hint pops up.", st.Set.AutoShow, "tg_auto")
 	y += r.toggle(x, y, w, "Grade opponent's moves", "", st.Set.GradeOpp, "tg_opp")
 	y += r.toggle(x, y, w, "Always on top", "", st.Set.OnTop, "tg_top") + 6
 	c.Rect(x, y, w, 1, cSep)

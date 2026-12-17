@@ -47,6 +47,68 @@ type Scanner struct {
 	sameCount int
 	lastObs   coach.Obs
 	haveObs   bool
+
+	guard guardState
+	ov    *Overlay
+}
+
+type guardState struct {
+	id      int
+	cells   []int
+	since   time.Time
+	active  bool
+	hits    int
+	tripped bool
+	early   bool
+}
+
+func (s *Scanner) Board() (vision.Board, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.board, s.locked
+}
+
+func (s *Scanner) SetGuard(cells []int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.guard.id + 1
+	s.guard = guardState{id: id, cells: cells, since: time.Now(), active: true}
+	return id
+}
+
+func (s *Scanner) GuardTripped(id int) (tripped, early bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guard.id != id || !s.guard.tripped {
+		return false, false
+	}
+	return true, s.guard.early
+}
+
+func (s *Scanner) checkGuard(rd *vision.Reading, ok bool) {
+	s.mu.Lock()
+	g := &s.guard
+	trip := false
+	if el := time.Since(g.since); g.active && el >= 150*time.Millisecond {
+		bad := !ok
+		if ok && rd != nil {
+			for _, c := range g.cells {
+				if c >= 0 && c < 64 && !rd.Cells[c].Certain {
+					bad = true
+				}
+			}
+		}
+		if !bad {
+			g.hits = 0
+		} else if g.hits++; g.hits >= 2 {
+			g.tripped, g.active, trip = true, false, true
+			g.early = el < 1300*time.Millisecond
+		}
+	}
+	s.mu.Unlock()
+	if trip {
+		s.notify()
+	}
 }
 
 func frameHash(f *vision.Frame) uint64 {
@@ -213,7 +275,12 @@ func (s *Scanner) step() {
 		s.setStatus("Screen capture failed", 3, err.Error())
 		return
 	}
+	s.mu.Lock()
+	ov := s.ov
+	s.mu.Unlock()
+	Unblend(f, ov)
 	if vision.CheckerScore(f, board) < 0.7 {
+		s.checkGuard(nil, false)
 		s.misses++
 		if s.misses >= 4 {
 			s.unlock()
@@ -253,6 +320,7 @@ func (s *Scanner) step() {
 			s.say("Set up the starting position, then press Learn")
 		}
 	}
+	s.checkGuard(&rd, ok)
 	if !ok {
 		s.haveObs = false
 		if s.goodOnce {

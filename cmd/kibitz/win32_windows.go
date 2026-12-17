@@ -35,6 +35,7 @@ var (
 	pGetDC                         = user32.NewProc("GetDC")
 	pReleaseDC                     = user32.NewProc("ReleaseDC")
 	pSetWindowPos                  = user32.NewProc("SetWindowPos")
+	pSetWindowDisplayAffinity      = user32.NewProc("SetWindowDisplayAffinity")
 	pGetWindowRect                 = user32.NewProc("GetWindowRect")
 	pScreenToClient                = user32.NewProc("ScreenToClient")
 	pSetCapture                    = user32.NewProc("SetCapture")

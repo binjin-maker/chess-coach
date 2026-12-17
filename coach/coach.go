@@ -814,6 +814,7 @@ type MoveView struct {
 	Color   chess.Color
 	Class   Class
 	Text    string
+	Fact    string
 	Pending bool
 }
 
@@ -846,6 +847,13 @@ type View struct {
 	BestSAN     string
 	BestMate    int
 	InsightKind string
+	BestUCI     string
+	BestFrom    int
+	BestTo      int
+	BestKind    int
+	BestPromo   int
+	EloUser     int
+	EloOpp      int
 }
 
 func (c *Coach) Snapshot() View {
@@ -904,8 +912,13 @@ func (c *Coach) Snapshot() View {
 			mv.Class = n.Grade.Class
 			if mover == v.User {
 				mv.Text = n.Grade.Text
+				switch n.Grade.Class {
+				case CGood, CInaccuracy, CMistake, CMiss, CBlunder:
+					mv.Fact = YouText(n.Grade.Text)
+				}
 			} else {
 				mv.Text = OpponentText(n.Grade)
+				mv.Fact = TheyText(n.Grade.Text)
 			}
 		} else {
 			mv.Pending = true
@@ -939,6 +952,8 @@ func (c *Coach) Snapshot() View {
 	}
 	v.AccUser, v.NUser = gameAccuracy(accU), len(accU)
 	v.AccOpp, v.NOpp = gameAccuracy(accO), len(accO)
+	v.EloUser = EstimateElo(v.AccUser, v.NUser)
+	v.EloOpp = EstimateElo(v.AccOpp, v.NOpp)
 	for k := c.cur; k >= 0; k-- {
 		if c.nodes[k].BookName != "" {
 			v.Opening = c.nodes[k].BookName
@@ -948,6 +963,10 @@ func (c *Coach) Snapshot() View {
 	if C.Terminal == TermNone && C.Pos.Turn == v.User && C.An.Depth > 0 && len(C.An.Lines[0].PV) > 0 {
 		if m, ok := C.Pos.ParseUCI(C.An.Lines[0].PV[0]); ok {
 			v.BestSAN = C.Pos.SAN(m)
+			v.BestUCI = m.UCI()
+			v.BestFrom, v.BestTo = int(m.From), int(m.To)
+			v.BestKind = C.Pos.Board[m.From].Kind()
+			v.BestPromo = int(m.Promo)
 			if C.An.Lines[0].Score.Mate > 0 {
 				v.BestMate = C.An.Lines[0].Score.Mate
 			}

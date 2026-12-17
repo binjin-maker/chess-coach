@@ -5,6 +5,7 @@ package main
 import (
 	"image"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -56,6 +58,9 @@ type App struct {
 	selMu       sync.Mutex
 	selReady    *selector
 	flashes     map[uintptr]*flashWin
+
+	arrow   arrowWin
+	catTick int
 }
 
 var A *App
@@ -182,6 +187,7 @@ func (a *App) createWindow() bool {
 	}
 	registerClass("KibitzSelect", selectProcCB, IDC_CROSS, 0, 0)
 	registerClass("KibitzFlash", flashProcCB, IDC_ARROW, 0, 0)
+	registerClass("KibitzArrow", pDefWindowProcW.Addr(), IDC_ARROW, 0, 0)
 	ex := uintptr(WS_EX_APPWINDOW)
 	if a.saved.Settings.OnTop {
 		ex |= WS_EX_TOPMOST
@@ -221,6 +227,7 @@ func (a *App) createWindow() bool {
 	pUpdateWindow.Call(hwnd)
 	pSetTimer.Call(hwnd, 2, 500, 0)
 	pSetTimer.Call(hwnd, 3, 60, 0)
+	a.scheduleBlink()
 	return true
 }
 
@@ -319,7 +326,69 @@ func (a *App) refresh() {
 		a.animating = true
 		pSetTimer.Call(a.hwnd, 1, 16, 0)
 	}
+	a.syncArrow()
+	a.syncCat()
 	invalidate(a.hwnd)
+}
+
+func (a *App) syncCat() {
+	if !a.st.Set.Coach {
+		a.st.Cat = ui.CatSays{}
+		a.st.CatTyping = false
+		return
+	}
+	cs := ui.CatLine(a.st.V, ui.CatContext(&a.st))
+	if cs.Key != a.st.Cat.Key {
+		a.st.CatTyping, a.st.CatShown = true, 0
+		a.st.Pose.Pop = 0.01
+		a.catTick = 0
+		pSetTimer.Call(a.hwnd, 5, 40, 0)
+	}
+	a.st.Cat = cs
+}
+
+func (a *App) catStep() {
+	n := utf8.RuneCountInString(a.st.Cat.Text)
+	a.catTick++
+	if a.st.CatTyping {
+		a.st.CatShown += 3
+		a.st.Pose.Talk = (a.catTick/2)%2 == 0
+		if a.st.CatShown >= n {
+			a.st.CatTyping = false
+			a.st.Pose.Talk = false
+		}
+	}
+	if a.st.Pose.Pop > 0 {
+		a.st.Pose.Pop += 0.1
+		if a.st.Pose.Pop >= 1 {
+			a.st.Pose.Pop = 0
+		}
+	}
+	if !a.st.CatTyping && a.st.Pose.Pop == 0 {
+		pKillTimer.Call(a.hwnd, 5)
+	}
+	invalidate(a.hwnd)
+}
+
+func (a *App) scheduleBlink() {
+	pSetTimer.Call(a.hwnd, 6, uintptr(2200+rand.Intn(3800)), 0)
+}
+
+func (a *App) blink() {
+	a.scheduleBlink()
+	if !a.st.Set.Coach || !a.panelVisible() {
+		return
+	}
+	switch rand.Intn(10) {
+	case 0:
+		a.st.Pose.Ear = 1
+	case 1:
+		a.st.Pose.Ear = 2
+	default:
+		a.st.Pose.Blink = true
+	}
+	invalidate(a.hwnd)
+	pSetTimer.Call(a.hwnd, 7, 150, 0)
 }
 
 func (a *App) paint() {
@@ -463,6 +532,9 @@ func (a *App) action(id string) {
 	case "tg_coach":
 		set.Coach = !set.Coach
 		a.saveSettings()
+	case "tg_auto":
+		set.AutoShow = !set.AutoShow
+		a.saveSettings()
 	case "forget":
 		a.scanner.ResetStyles()
 	case "update":
@@ -470,10 +542,10 @@ func (a *App) action(id string) {
 	case "chk":
 		go a.upd.check()
 	case "hint":
-		if a.st.RevealFEN == a.st.V.FEN {
-			a.st.RevealFEN = ""
+		if _, revealed := ui.HintState(&a.st); revealed {
+			a.st.RevealFEN, a.st.HideFEN = "", a.st.V.FEN
 		} else {
-			a.st.RevealFEN = a.st.V.FEN
+			a.st.RevealFEN, a.st.HideFEN = a.st.V.FEN, ""
 		}
 	}
 	a.refresh()
@@ -582,6 +654,14 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case 4:
 			pKillTimer.Call(hwnd, 4)
 			a.applyUpdate()
+		case 5:
+			a.catStep()
+		case 6:
+			a.blink()
+		case 7:
+			pKillTimer.Call(hwnd, 7)
+			a.st.Pose.Blink, a.st.Pose.Ear = false, 0
+			invalidate(hwnd)
 		}
 		return 0
 	case WM_HOTKEY:
@@ -594,7 +674,10 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 			pShowWindow.Call(hwnd, SW_SHOW)
 			pSetForegroundWindow.Call(hwnd)
 		}
+		a.refresh()
 		return 0
+	case WM_SIZE:
+		a.requestRefresh()
 	case WM_DPICHANGED:
 		a.scale = float64(hiword(wp)) / 96
 		if a.scale <= 0 {
@@ -614,6 +697,7 @@ func mainProc(hwnd, msg, wp, lp uintptr) uintptr {
 		a.showFlash(r)
 		return 0
 	case WM_CLOSE:
+		a.hideArrow()
 		a.saveSettings()
 		pUnregisterHotKey.Call(hwnd, 1)
 		pDestroyWindow.Call(hwnd)
